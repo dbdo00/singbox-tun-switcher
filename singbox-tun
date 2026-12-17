@@ -33,7 +33,7 @@ QUEQIAO_OUTBOUND = {
     "type": "socks",
     "tag": "queqiao",
     "server": "127.0.0.1",
-    "server_port": 12080,
+    "server_port": 10857,
     "version": "5",
 }
 VLESS_TAG = "proxy"

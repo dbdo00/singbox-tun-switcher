@@ -52,7 +52,7 @@ SingboxTunApplet.prototype = {
     this._vlessItem.connect("activate", () => this._run(["outbound", "vless"], true));
     this.menu.addMenuItem(this._vlessItem);
 
-    this._queqiaoItem = new PopupMenu.PopupMenuItem("queqiao (127.0.0.1:12080)");
+    this._queqiaoItem = new PopupMenu.PopupMenuItem("queqiao (127.0.0.1:10857)");
     this._queqiaoItem.connect("activate", () => this._run(["outbound", "queqiao"], true));
     this.menu.addMenuItem(this._queqiaoItem);
 
