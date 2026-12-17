@@ -91,7 +91,7 @@ SingboxTunApplet.prototype = {
       this.set_applet_tooltip("sing-box: 状态未知" + (hint ? "\n" + hint : ""));
     }
 
-    let modeText = mode === "tun" ? "TUN 开启" : (mode === "proxy" ? "代理模式 (10808/10809)" : (mode === "busy" ? "切换中…" : "未知"));
+    let modeText = mode === "tun" ? "TUN 开启" : (mode === "proxy" ? "代理模式 (10857)" : (mode === "busy" ? "切换中…" : "未知"));
     let outText = outbound === "vless" ? "vless (proxy)" : (outbound === "queqiao" ? "queqiao" : outbound);
     this._statusItem.label.text = "状态：" + modeText + " | 出口：" + outText;
 
@@ -141,7 +141,7 @@ SingboxTunApplet.prototype = {
         if (ok) {
           this._setState(parsed.mode, parsed.outbound);
           if (args[0] === "toggle") {
-            Main.notify("sing-box", parsed.mode === "tun" ? "已开启 TUN" : "已切换到代理模式 (10808/10809)");
+            Main.notify("sing-box", parsed.mode === "tun" ? "已开启 TUN" : "已切换到代理模式 (10857)");
           } else if (args[0] === "outbound") {
             Main.notify("sing-box", "出口已切换为 " + parsed.outbound);
           }

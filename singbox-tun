@@ -25,8 +25,7 @@ TUN_INBOUND = {
     "stack": "system",
 }
 PROXY_INBOUNDS = [
-    {"type": "socks", "listen": "127.0.0.1", "listen_port": 10808},
-    {"type": "http", "listen": "127.0.0.1", "listen_port": 10809},
+    {"type": "socks", "listen": "127.0.0.1", "listen_port": 10857},
 ]
 SNIFF_RULE = {"action": "sniff"}
 QUEQIAO_OUTBOUND = {
@@ -94,14 +93,11 @@ def _ensure_inbounds(cfg):
 
 
 def normalize_tun(cfg):
+    # tun mode: keep socks/http inbounds, add tun inbound
     inbounds = [ib for ib in _ensure_inbounds(cfg) if not (isinstance(ib, dict) and ib.get("type") == "tun")]
-    # keep existing socks/http inbounds; add defaults if missing
-    have_socks = any(isinstance(ib, dict) and ib.get("type") == "socks" and ib.get("listen_port") == 10808 for ib in inbounds)
-    have_http = any(isinstance(ib, dict) and ib.get("type") == "http" and ib.get("listen_port") == 10809 for ib in inbounds)
+    have_socks = any(isinstance(ib, dict) and ib.get("type") == "socks" and ib.get("listen_port") == 10857 for ib in inbounds)
     if not have_socks:
         inbounds.append(dict(PROXY_INBOUNDS[0]))
-    if not have_http:
-        inbounds.append(dict(PROXY_INBOUNDS[1]))
     inbounds.insert(0, dict(TUN_INBOUND))
     cfg["inbounds"] = inbounds
     route = cfg.setdefault("route", {})
@@ -117,13 +113,11 @@ def normalize_tun(cfg):
 
 
 def normalize_proxy(cfg):
+    # proxy mode: remove tun inbound, keep socks/http inbounds
     inbounds = [ib for ib in _ensure_inbounds(cfg) if not (isinstance(ib, dict) and ib.get("type") == "tun")]
-    have_socks = any(isinstance(ib, dict) and ib.get("type") == "socks" and ib.get("listen_port") == 10808 for ib in inbounds)
-    have_http = any(isinstance(ib, dict) and ib.get("type") == "http" and ib.get("listen_port") == 10809 for ib in inbounds)
+    have_socks = any(isinstance(ib, dict) and ib.get("type") == "socks" and ib.get("listen_port") == 10857 for ib in inbounds)
     if not have_socks:
         inbounds.append(dict(PROXY_INBOUNDS[0]))
-    if not have_http:
-        inbounds.append(dict(PROXY_INBOUNDS[1]))
     cfg["inbounds"] = inbounds
     route = cfg.setdefault("route", {})
     rules = route.get("rules")
@@ -256,14 +250,14 @@ def verify(mode):
         if service_active():
             if mode == "tun" and has_tun():
                 return True
-            if mode == "proxy" and port_listening(10808) and port_listening(10809) and not has_tun():
+            if mode == "proxy" and port_listening(10857) and not has_tun():
                 return True
         time.sleep(0.3)
     if not service_active():
         return False
     if mode == "tun":
         return has_tun()
-    return port_listening(10808) and port_listening(10809) and not has_tun()
+    return port_listening(10857) and not has_tun()
 
 
 def restore_backup(backup):
@@ -302,7 +296,7 @@ def print_status(cfg=None):
     # report actual runtime when possible
     if m == "tun" and not (service_active() and has_tun()):
         pass
-    if m == "proxy" and not (service_active() and port_listening(10808)):
+    if m == "proxy" and not (service_active() and port_listening(10857)):
         pass
     print(f"mode={m} outbound={o}")
 

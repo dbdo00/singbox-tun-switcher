@@ -86,7 +86,7 @@ class App:
             self.btn.config(text="切换到代理模式", state="normal")
         elif mode == "proxy":
             self.status_label.config(text="代理模式", fg="#0969da")
-            self.detail_label.config(text="socks 127.0.0.1:10808 / http 127.0.0.1:10809")
+            self.detail_label.config(text="socks 127.0.0.1:10857")
             self.btn.config(text="开启 TUN", state="normal")
         else:
             self.status_label.config(text="状态未知", fg="#b54708")
