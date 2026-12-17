@@ -1,0 +1,8 @@
+{
+  "uuid": "singbox-tun@local",
+  "name": "sing-box TUN",
+  "description": "Toggle sing-box TUN/proxy mode",
+  "icon": "network-vpn",
+  "max-instances": 1,
+  "version": "1.0"
+}

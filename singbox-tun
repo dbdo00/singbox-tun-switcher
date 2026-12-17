@@ -1,0 +1,366 @@
+#!/usr/bin/python3 -I
+import fcntl
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+CFG = Path("/etc/sing-box/config.json")
+BACKUP_DIR = Path("/var/lib/singbox-tun")
+LOCK = Path("/run/lock/singbox-tun.lock")
+LOG = Path("/var/log/singbox-tun.log")
+
+TUN_INBOUND = {
+    "type": "tun",
+    "tag": "tun-in",
+    "interface_name": "tun0",
+    "mtu": 1500,
+    "address": "172.19.0.1/30",
+    "auto_route": True,
+    "strict_route": True,
+    "stack": "system",
+}
+PROXY_INBOUNDS = [
+    {"type": "socks", "listen": "127.0.0.1", "listen_port": 10808},
+    {"type": "http", "listen": "127.0.0.1", "listen_port": 10809},
+]
+SNIFF_RULE = {"action": "sniff"}
+QUEQIAO_OUTBOUND = {
+    "type": "socks",
+    "tag": "queqiao",
+    "server": "127.0.0.1",
+    "server_port": 12080,
+    "version": "5",
+}
+VLESS_TAG = "proxy"
+QUEQIAO_TAG = "queqiao"
+ALLOWED_OUTBOUNDS = {"vless": VLESS_TAG, "queqiao": QUEQIAO_TAG}
+
+
+def log(msg):
+    try:
+        BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+        LOG.parent.mkdir(parents=True, exist_ok=True)
+        with LOG.open("a", encoding="utf-8") as f:
+            f.write(time.strftime("%Y-%m-%d %H:%M:%S ") + msg + "\n")
+    except Exception:
+        pass
+
+
+def fail(msg="error"):
+    log("FAIL: " + msg)
+    print("error")
+    sys.exit(1)
+
+
+def load():
+    try:
+        return json.loads(CFG.read_text(encoding="utf-8"))
+    except Exception as e:
+        fail(f"load: {e}")
+
+
+def mode_of(cfg):
+    for ib in (cfg.get("inbounds") or []):
+        if isinstance(ib, dict) and ib.get("type") == "tun":
+            return "tun"
+    return "proxy"
+
+
+def outbound_of(cfg):
+    route = cfg.get("route") or {}
+    final = route.get("final")
+    if final == QUEQIAO_TAG:
+        return "queqiao"
+    if final == VLESS_TAG:
+        return "vless"
+    # fallback: look for known tags
+    outbounds = cfg.get("outbounds") or []
+    tags = {o.get("tag") for o in outbounds if isinstance(o, dict)}
+    if QUEQIAO_TAG in tags and final not in tags:
+        return "unknown"
+    return "vless" if VLESS_TAG in tags else "unknown"
+
+
+def _ensure_inbounds(cfg):
+    inbounds = cfg.get("inbounds")
+    if not isinstance(inbounds, list):
+        inbounds = []
+    return inbounds
+
+
+def normalize_tun(cfg):
+    inbounds = [ib for ib in _ensure_inbounds(cfg) if not (isinstance(ib, dict) and ib.get("type") == "tun")]
+    # keep existing socks/http inbounds; add defaults if missing
+    have_socks = any(isinstance(ib, dict) and ib.get("type") == "socks" and ib.get("listen_port") == 10808 for ib in inbounds)
+    have_http = any(isinstance(ib, dict) and ib.get("type") == "http" and ib.get("listen_port") == 10809 for ib in inbounds)
+    if not have_socks:
+        inbounds.append(dict(PROXY_INBOUNDS[0]))
+    if not have_http:
+        inbounds.append(dict(PROXY_INBOUNDS[1]))
+    inbounds.insert(0, dict(TUN_INBOUND))
+    cfg["inbounds"] = inbounds
+    route = cfg.setdefault("route", {})
+    rules = route.get("rules")
+    if not isinstance(rules, list):
+        rules = []
+    rules = [r for r in rules if r != SNIFF_RULE]
+    rules.insert(0, dict(SNIFF_RULE))
+    route["rules"] = rules
+    route["auto_detect_interface"] = True
+    # outbounds untouched on purpose
+    return cfg
+
+
+def normalize_proxy(cfg):
+    inbounds = [ib for ib in _ensure_inbounds(cfg) if not (isinstance(ib, dict) and ib.get("type") == "tun")]
+    have_socks = any(isinstance(ib, dict) and ib.get("type") == "socks" and ib.get("listen_port") == 10808 for ib in inbounds)
+    have_http = any(isinstance(ib, dict) and ib.get("type") == "http" and ib.get("listen_port") == 10809 for ib in inbounds)
+    if not have_socks:
+        inbounds.append(dict(PROXY_INBOUNDS[0]))
+    if not have_http:
+        inbounds.append(dict(PROXY_INBOUNDS[1]))
+    cfg["inbounds"] = inbounds
+    route = cfg.setdefault("route", {})
+    rules = route.get("rules")
+    if isinstance(rules, list):
+        route["rules"] = [r for r in rules if r != SNIFF_RULE]
+    route.pop("auto_detect_interface", None)
+    # outbounds untouched on purpose
+    return cfg
+
+
+def ensure_queqiao_outbound(cfg):
+    outbounds = cfg.get("outbounds")
+    if not isinstance(outbounds, list):
+        outbounds = []
+    found = False
+    for i, o in enumerate(outbounds):
+        if isinstance(o, dict) and o.get("tag") == QUEQIAO_TAG:
+            # keep existing but ensure required fields exist
+            merged = dict(QUEQIAO_OUTBOUND)
+            merged.update({k: v for k, v in o.items() if k not in ("type", "server", "server_port", "version")})
+            # enforce fixed connection fields
+            merged.update(QUEQIAO_OUTBOUND)
+            outbounds[i] = merged
+            found = True
+            break
+    if not found:
+        # insert before direct if present, else append
+        insert_at = len(outbounds)
+        for i, o in enumerate(outbounds):
+            if isinstance(o, dict) and o.get("type") == "direct":
+                insert_at = i
+                break
+        outbounds.insert(insert_at, dict(QUEQIAO_OUTBOUND))
+    cfg["outbounds"] = outbounds
+    return cfg
+
+
+def set_outbound(cfg, name):
+    tag = ALLOWED_OUTBOUNDS.get(name)
+    if not tag:
+        fail("bad outbound")
+    if name == "queqiao":
+        cfg = ensure_queqiao_outbound(cfg)
+    route = cfg.setdefault("route", {})
+    route["final"] = tag
+    return cfg
+
+
+def atomic_write(path: Path, data: str):
+    fd, tmp = tempfile.mkstemp(prefix=path.name + ".", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o600)
+        os.replace(tmp, str(path))
+    except Exception:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+        raise
+
+
+def run(cmd, timeout=30):
+    return subprocess.run(cmd, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
+
+
+def check_config(text):
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        f.write(text)
+        tmp = f.name
+    try:
+        p = run(["/usr/bin/sing-box", "check", "-c", tmp], timeout=30)
+        return p.returncode == 0, (p.stdout + p.stderr).strip()
+    finally:
+        try:
+            os.unlink(tmp)
+        except Exception:
+            pass
+
+
+def backup_current():
+    BACKUP_DIR.mkdir(parents=True, exist_ok=True)
+    os.chmod(BACKUP_DIR, 0o700)
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    dst = BACKUP_DIR / f"config.{ts}.json"
+    shutil.copy2(CFG, dst)
+    os.chmod(dst, 0o600)
+    backups = sorted(BACKUP_DIR.glob("config.*.json"))
+    for old in backups[:-20]:
+        try:
+            old.unlink()
+        except Exception:
+            pass
+    return dst
+
+
+def service_active():
+    p = run(["/bin/systemctl", "is-active", "sing-box"], timeout=10)
+    return p.stdout.strip() == "active"
+
+
+def has_tun():
+    return Path("/sys/class/net/tun0").exists()
+
+
+def port_listening(port):
+    for path in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            for line in Path(path).read_text().splitlines()[1:]:
+                parts = line.split()
+                if len(parts) < 4:
+                    continue
+                local = parts[1]
+                st = parts[3]
+                if st != "0A":
+                    continue
+                lp = int(local.split(":")[1], 16)
+                if lp == port:
+                    return True
+        except Exception:
+            pass
+    return False
+
+
+def verify(mode):
+    for _ in range(20):
+        if service_active():
+            if mode == "tun" and has_tun():
+                return True
+            if mode == "proxy" and port_listening(10808) and port_listening(10809) and not has_tun():
+                return True
+        time.sleep(0.3)
+    if not service_active():
+        return False
+    if mode == "tun":
+        return has_tun()
+    return port_listening(10808) and port_listening(10809) and not has_tun()
+
+
+def restore_backup(backup):
+    try:
+        shutil.copy2(backup, CFG)
+        os.chmod(CFG, 0o600)
+        run(["/bin/systemctl", "restart", "sing-box"], timeout=30)
+    except Exception as e:
+        log(f"restore failed: {e}")
+
+
+def apply_cfg(new_cfg, verify_mode):
+    text = json.dumps(new_cfg, ensure_ascii=False, indent=2) + "\n"
+    ok, detail = check_config(text)
+    if not ok:
+        log("check failed: " + detail[:500])
+        fail("check")
+    backup = backup_current()
+    atomic_write(CFG, text)
+    p = run(["/bin/systemctl", "restart", "sing-box"], timeout=30)
+    if p.returncode != 0:
+        log("restart failed: " + ((p.stdout + p.stderr).strip()[:500]))
+        restore_backup(backup)
+        fail("restart")
+    if not verify(verify_mode):
+        log("verify failed for mode=" + verify_mode)
+        restore_backup(backup)
+        fail("verify")
+
+
+def print_status(cfg=None):
+    if cfg is None:
+        cfg = load()
+    m = mode_of(cfg)
+    o = outbound_of(cfg)
+    # report actual runtime when possible
+    if m == "tun" and not (service_active() and has_tun()):
+        pass
+    if m == "proxy" and not (service_active() and port_listening(10808)):
+        pass
+    print(f"mode={m} outbound={o}")
+
+
+def do_toggle():
+    cfg = load()
+    current = mode_of(cfg)
+    target = "proxy" if current == "tun" else "tun"
+    new_cfg = normalize_proxy(json.loads(json.dumps(cfg))) if target == "proxy" else normalize_tun(json.loads(json.dumps(cfg)))
+    apply_cfg(new_cfg, target)
+    log(f"toggled {current} -> {target}")
+    print_status(new_cfg)
+
+
+def do_outbound(name):
+    if name not in ALLOWED_OUTBOUNDS:
+        fail("bad outbound")
+    cfg = load()
+    m = mode_of(cfg)
+    new_cfg = set_outbound(json.loads(json.dumps(cfg)), name)
+    # no-op is still applied? better skip restart if unchanged
+    if outbound_of(cfg) == name and (name != "queqiao" or any(isinstance(o, dict) and o.get("tag") == QUEQIAO_TAG for o in (cfg.get("outbounds") or []))):
+        print_status(cfg)
+        return
+    apply_cfg(new_cfg, m)
+    log(f"outbound -> {name}")
+    print_status(new_cfg)
+
+
+def main():
+    argv = sys.argv[1:]
+    if argv == ["status"]:
+        cmd = ("status", None)
+    elif argv == ["toggle"]:
+        cmd = ("toggle", None)
+    elif len(argv) == 2 and argv[0] == "outbound":
+        cmd = ("outbound", argv[1])
+    else:
+        print("error")
+        sys.exit(2)
+
+    LOCK.parent.mkdir(parents=True, exist_ok=True)
+    with open(LOCK, "w") as lockf:
+        fcntl.flock(lockf.fileno(), fcntl.LOCK_EX)
+        if cmd[0] == "status":
+            print_status()
+        elif cmd[0] == "toggle":
+            do_toggle()
+        else:
+            do_outbound(cmd[1])
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except SystemExit:
+        raise
+    except Exception as e:
+        log("exception: " + repr(e))
+        print("error")
+        sys.exit(1)
