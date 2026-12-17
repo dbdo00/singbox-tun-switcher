@@ -5,7 +5,7 @@ Cinnamon 小程序 + 小 GUI，用于一键切换 sing-box 的 TUN/代理模式�
 ## 功能
 
 - 切换模式：`TUN` <-> 代理（socks `127.0.0.1:10808` / http `127.0.0.1:10809`）
-- 切换出口：`vless`（`route.final=proxy`）/ `queqiao`（`route.final=queqiao`，socks5 `127.0.0.1:10857`）
+- 切换出口：`vless`（`route.final=proxy`）/ `queqiao`（`route.final=queqiao`，socks5 `127.0.0.1:12080`）
 - 只改 `/etc/sing-box/config.json` 的入站与 TUN 相关路由字段（`auto_detect_interface`、`sniff` 规则）和 `route.final`；**不改 outbounds/DNS/凭据/rule_set**
 - 切到 TUN 时保留 socks/http 入站；切回代理时只移除 tun 入站
 
